@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getEnvironmentData } from 'node:worker_threads'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   installRuntimeInterception,
   ResolutionRestartRequired,
@@ -259,6 +259,32 @@ describe('runtime resolution', { concurrent: false }, () => {
     file(join(f.profile.dir, 'package.json'), '{')
     await expect(resolutionOf(f)).rejects.toThrow(SyntaxError)
     expect(existsSync(join(f.root, 'profiles', 'node_modules'))).toBe(false)
+  })
+
+  it('reads exposed Node internals through process.getBuiltinModule instead of the native addon', async () => {
+    const f = fixture()
+    const resolution = await resolutionOf(f)
+    const addon = createRequire(import.meta.url)('node-addon-require-builtin') as { requireBuiltin(id: string): object }
+    const ids = [
+      'internal/modules/esm/loader',
+      'internal/modules/cjs/loader',
+      'internal/modules/helpers',
+      'internal/modules/esm/utils',
+      'internal/modules/esm/resolve',
+    ]
+    const exposed = new Map(ids.map(id => [id, addon.requireBuiltin(id)]))
+    const getBuiltinModule = vi.spyOn(process, 'getBuiltinModule').mockImplementation(id => exposed.get(id))
+    const argv = [...process.execArgv]
+    process.execArgv.push('--expose-internals')
+    try {
+      const registration = installRuntimeInterception(resolution)
+      registrations.push(registration)
+      expect(getBuiltinModule.mock.calls.map(([id]) => id)).toEqual(ids)
+      expect(createRequire(join(f.profile.dir, 'entry.cjs'))('@deepseek-ai/dsh-core')).toEqual({ marker: 1 })
+    } finally {
+      process.execArgv.splice(0, process.execArgv.length, ...argv)
+      getBuiltinModule.mockRestore()
+    }
   })
 
   it.each([
